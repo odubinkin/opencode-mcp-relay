@@ -92,8 +92,6 @@ export const loadShellEnv = Effect.fn("ShellEnv.load")(function* (shell: string)
 
   if (interactive.type === "Timeout") {
     yield* Effect.logInfo(`[server] Interactive shell env probe timed out: ${shell}`)
-
-    return null
   }
 
   const login = yield* probe(shell, "-l")
