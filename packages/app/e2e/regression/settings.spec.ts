@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
-import type { ConfigEntry, OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@opencode/client/promise"
+import type { ConfigEntry, OpenCodeEvent, WorktreeDirectory } from "@opencode/client/promise"
 import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
 import { mockRemoteServer, mockWorkspace, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
@@ -28,8 +28,9 @@ test.use({ serviceWorkers: "block" })
 
 test("restored MCP Relay session starts its stopped listener on application launch", async ({ page }) => {
   const relayID = Session.ID.make("ses_relay_restored")
-  const state: { status: McpRelay.Status; starts: number } = {
-    status: {
+
+  const state = {
+    status: McpRelay.Status.make({
       running: false,
       settings: {
         issuer: "https://relay.example",
@@ -38,9 +39,10 @@ test("restored MCP Relay session starts its stopped listener on application laun
         clientID: "opencode-relay",
         redirectURIs: [],
       },
-    },
+    }),
     starts: 0,
   }
+
   await openSession(page, {
     name: "Restored relay",
     directory,
@@ -52,6 +54,7 @@ test("restored MCP Relay session starts its stopped listener on application laun
       configure: () => state.status,
       start: () => {
         state.starts++
+
         return (state.status = { ...state.status, running: true, sessionID: relayID, directory: AbsolutePath.make(directory) })
       },
       stop: () => (state.status = { ...state.status, running: false }),
@@ -69,18 +72,16 @@ test("connect configures Relay and its slash command opens a dedicated external 
 }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
   const relayID = Session.ID.make("ses_relay_settings")
-  const state: {
-    status: McpRelay.Status
-    starts: number
-    stops: number
-    saved?: McpRelay.Configure
-    secrets: { clientSecret: string; password: string }
-  } = {
-    status: { running: false },
+
+  const state = {
+    status: McpRelay.Status.make({ running: false }),
     starts: 0,
     stops: 0,
     secrets: { clientSecret: "client-secret", password: "owner-password" },
   }
+
+  let saved: McpRelay.Configure | undefined
+
   const view = await openSession(page, {
     name: "Relay settings",
     directory,
@@ -93,15 +94,17 @@ test("connect configures Relay and its slash command opens a dedicated external 
     relay: {
       status: () => state.status,
       configure: (input) => {
-        state.saved = input
+        saved = input
         state.secrets = {
           clientSecret: input.clientSecret || state.secrets.clientSecret,
           password: input.password || state.secrets.password,
         }
+
         return (state.status = { running: false, settings: input.settings })
       },
       start: () => {
         state.starts += 1
+
         return (state.status = {
           ...state.status,
           running: true,
@@ -112,11 +115,13 @@ test("connect configures Relay and its slash command opens a dedicated external 
       },
       stop: () => {
         state.stops += 1
+
         return (state.status = { running: false, settings: state.status.settings })
       },
       secrets: () => state.secrets,
     },
   })
+
   await view.editor.fill("/connect")
   await view.editor.press("Enter")
   await page.getByRole("button", { name: "MCP Relay Mode", exact: true }).click()
@@ -145,11 +150,11 @@ test("connect configures Relay and its slash command opens a dedicated external 
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("custom-client-secret")
   await settings.getByRole("button", { name: "Copy access password", exact: true }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("custom-owner-password")
-  expect(state.saved).toBeUndefined()
+  expect(saved).toBeUndefined()
   await settings.getByRole("button", { name: "Save settings", exact: true }).click()
   await expect(settings.getByRole("button", { name: "Save settings", exact: true })).toBeEnabled()
   await expect(settings.getByRole("button", { name: "Copy client secret", exact: true })).toBeVisible()
-  expect(state.saved?.settings).toEqual({
+  expect(saved?.settings).toEqual({
     issuer: "https://relay.example/",
     hostname: "127.0.0.1",
     port: 4099,
@@ -157,8 +162,9 @@ test("connect configures Relay and its slash command opens a dedicated external 
     redirectURIs: ["https://chatgpt.com/connector/oauth/test"],
   })
   expect(state.starts).toBe(0)
-  expect(state.saved?.clientSecret).toBe("custom-client-secret")
-  expect(state.saved?.password).toBe("custom-owner-password")
+  expect(saved?.clientSecret).toBe("custom-client-secret")
+  expect(saved?.password).toBe("custom-owner-password")
+
   for (const item of [
     { name: "Copy MCP URL", value: "https://relay.example/mcp" },
     { name: "Copy Auth URL", value: "https://relay.example/oauth/authorize" },
@@ -169,6 +175,7 @@ test("connect configures Relay and its slash command opens a dedicated external 
     await settings.getByRole("button", { name: item.name, exact: true }).click()
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(item.value)
   }
+
   await page.keyboard.press("Escape")
   await expect(settings).toBeHidden()
   await view.editor.fill("/mcprelaymode")
@@ -202,9 +209,9 @@ test("connect configures Relay and its slash command opens a dedicated external 
   expect(state.starts).toBe(1)
   await settings.getByRole("button", { name: "Save and restart Relay", exact: true }).click()
   await expect(settings.getByText("Relay is running", { exact: true })).toBeVisible()
-  expect(state.saved?.settings.clientID).toBe("updated-relay")
-  expect(state.saved?.clientSecret).toBe(generatedSecret)
-  expect(state.saved?.password).toBe(generatedPassword)
+  expect(saved?.settings.clientID).toBe("updated-relay")
+  expect(saved?.clientSecret).toBe(generatedSecret)
+  expect(saved?.password).toBe(generatedPassword)
   expect(state.starts).toBe(2)
   expect(state.stops).toBe(1)
   await page.keyboard.press("Escape")
@@ -230,11 +237,13 @@ test("connect configures Relay and its slash command opens a dedicated external 
 
 test("Relay setup scrolls in a short window and only applies settings after an explicit save", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 320 })
-  const state: { status: McpRelay.Status; saves: number; starts: number } = {
-    status: { running: false },
+
+  const state = {
+    status: McpRelay.Status.make({ running: false }),
     saves: 0,
     starts: 0,
   }
+
   const view = await openSession(page, {
     name: "Relay setup",
     directory,
@@ -243,15 +252,19 @@ test("Relay setup scrolls in a short window and only applies settings after an e
       status: () => state.status,
       configure: (input) => {
         state.saves += 1
+
         return (state.status = { running: false, settings: input.settings })
       },
       start: () => {
         state.starts += 1
+
         return state.status
       },
+      stop: () => state.status,
       secrets: () => ({ clientSecret: "client-secret", password: "owner-password" }),
     },
   })
+
   await view.editor.fill("/relay")
   await view.editor.press("Enter")
   const dialog = page.getByRole("dialog")

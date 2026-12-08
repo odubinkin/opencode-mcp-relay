@@ -879,15 +879,19 @@ export function createSessionTimelineRowRenderer(input: {
 
     const tool = createMemo(() => {
       const value = message()
+
       return value?.type === "tool" ? value.tool : undefined
     })
 
     const relay = createMemo(() => {
       const value = message()
+
       if (value?.type !== "tool" || value.metadata?.source !== "mcp") return
+
       if (Predicate.isString(value.metadata.summary) && value.metadata.summary.trim()) return value.metadata.summary
       const args = value.tool.state.status === "streaming" ? undefined : value.tool.state.input
       const detail = args?.path ?? args?.command ?? args?.pattern
+
       return Predicate.isString(detail) ? `${value.tool.name} · ${detail}` : value.tool.name
     })
 

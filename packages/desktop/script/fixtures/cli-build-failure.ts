@@ -8,4 +8,5 @@ console.log(
     }),
 )
 // Stop after recording the build request: compilation itself is covered by the real build smoke check.
+
 process.exit(23)

@@ -108,6 +108,7 @@ export const DialogConnectProvider: Component<{
       dialog.show(() => <DialogMcpRelay directory={props.directory} />),
     )
   }
+
   const providerName = () =>
     consoleSelected() ? language.t("provider.connect.opencode.name") : controller.providerName()
 

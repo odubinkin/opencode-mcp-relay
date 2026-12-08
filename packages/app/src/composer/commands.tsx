@@ -105,6 +105,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       />
     ))
   }
+
   const relay = async () => {
     const { DialogMcpRelay } = await import("@/providers/connect/relay-dialog")
     void dialog.show(() => <DialogMcpRelay directory={workspace().directory} start />)

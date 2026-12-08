@@ -496,6 +496,7 @@ async function startSession(
 
   if (input.adapter.kind === "active-session")
     return { images, session: input.adapter.session(), cleanupReady: Promise.resolve(), complete: undefined }
+
   if (!submission.selection) return
   const started = await input.adapter.start(submission.selection, handle, handoffMessage({ ...submission, images }))
 
@@ -985,6 +986,7 @@ async function admitPrompt(
   // selection commits. A staged revert settles before admission instead: its committed echo removes every local row
   // from its boundary on. Only an idle session stages one, and a prompt into it starts work rather than showing as
   // pending.
+
   const staged = !!session.current()?.revert
 
   // A send cancelled while it waits on the gate stops before anything of it reaches the server: the staged revert

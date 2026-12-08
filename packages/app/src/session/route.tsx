@@ -54,10 +54,13 @@ export function TargetSessionRouteContent() {
   )
 
   const view = createMemo(() => sessionRouteView(resolution(), server.health))
+
   const relaySession = createMemo(() => {
     const current = view()
+
     return current.type === "ready" && current.session.driver === "external" ? current.session : undefined
   })
+
   const language = useLanguage()
   createEffect(
     on(

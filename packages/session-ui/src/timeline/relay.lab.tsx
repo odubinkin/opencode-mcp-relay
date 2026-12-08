@@ -1,7 +1,7 @@
 import type { SessionDocument } from "../document"
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode/ui/button"
-import { CURRENT_SESSION_ID, STORY_TIME } from "../lab/current-session-fixtures"
+import { CURRENT_SESSION_ID, LAB_TIME } from "../lab/current-session-fixtures"
 import { CurrentSessionProviders } from "../lab/current-session-lab"
 import { timelinePresets } from "./detail"
 import { SessionTimeline } from "./session-timeline"
@@ -33,9 +33,9 @@ export const Actions = {
               input: { command: "git status --short" },
               metadata: { output: "Checking project files" },
             },
-            time: { created: STORY_TIME, ran: STORY_TIME },
+            time: { created: LAB_TIME, ran: LAB_TIME },
           },
-          time: { created: STORY_TIME },
+          time: { created: LAB_TIME },
         },
         {
           id: "msg_relay_legacy",
@@ -51,19 +51,20 @@ export const Actions = {
               metadata: {},
               content: [{ type: "text", text: "Legacy command output" }],
             },
-            time: { created: STORY_TIME + 1, ran: STORY_TIME + 1, completed: STORY_TIME + 2 },
+            time: { created: LAB_TIME + 1, ran: LAB_TIME + 1, completed: LAB_TIME + 2 },
           },
-          time: { created: STORY_TIME + 1 },
+          time: { created: LAB_TIME + 1 },
         },
         {
           id: "msg_regular_notice",
           type: "system",
           text: "Ordinary updates stay grouped",
           description: "Ordinary updates stay grouped",
-          time: { created: STORY_TIME + 3 },
+          time: { created: LAB_TIME + 3 },
         },
       ],
     })
+
     return (
       <section class="mx-auto min-h-screen w-full max-w-[720px] bg-v2-background-bg-base p-6">
         <Button

@@ -231,6 +231,7 @@ describe("Composer submission", () => {
     const state = createMemoryComposerState().capture()
     state.set([{ type: "text", content: "Inspect this repository", start: 0, end: 23 }])
     const calls: string[] = []
+
     const target = session({
       calls,
       current: () => ({ driver: "external", agent: "build" }),
@@ -239,6 +240,7 @@ describe("Composer submission", () => {
         expect(value.metadata).not.toHaveProperty("model")
       },
     })
+
     await submitInput(
       active(state, target, () => ({
         ...controls(),

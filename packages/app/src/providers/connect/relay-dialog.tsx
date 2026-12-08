@@ -1,4 +1,4 @@
-import type { ConfigMcpRelay, McpRelayStatus } from "@opencode/client/promise"
+import type { ConfigMcpRelay, McpRelayConfigureInput, McpRelayStatus } from "@opencode/client/promise"
 import { For, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode/ui/button"
@@ -7,6 +7,7 @@ import { TextField } from "@opencode/ui/text-field"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { formatServerError } from "@/runtime/server/errors"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData } from "@/runtime/server/current"
 import { ServerConnection } from "@/runtime/server/registry"
@@ -20,6 +21,7 @@ export function DialogMcpRelay(props: { directory?: string; start?: boolean }) {
   const dialog = useDialog()
   const language = useLanguage()
   const location = { directory: props.directory ?? data.location.default().directory }
+
   const [state, setState] = createStore<{
     status?: McpRelayStatus
     settings: ConfigMcpRelay
@@ -39,20 +41,24 @@ export function DialogMcpRelay(props: { directory?: string; start?: boolean }) {
     copied: false,
     mode: "public",
   })
-  const failure = (error: unknown) =>
-    setState({ busy: false, error: error instanceof Error ? error.message : String(error) })
+
+  const failure = (message: string) => setState({ busy: false, error: message })
+
   const open = (status: McpRelayStatus, close = true) => {
     if (!status.sessionID || !status.directory) return
     const tab = tabs.addSessionTab({ server: ServerConnection.key(sdk.server), sessionId: status.sessionID })
     tabs.select(tab)
+
     if (close) dialog.close()
   }
+
   const start = async (close = true) => {
     setState({ busy: true, error: undefined })
     const status = await sdk.api.mcp.relay.start({ location })
     setState({ status, busy: false })
     open(status, close)
   }
+
   onMount(() => {
     void sdk.api.mcp.relay
       .status({ location })
@@ -66,38 +72,50 @@ export function DialogMcpRelay(props: { directory?: string; start?: boolean }) {
           callbacks: status.settings?.redirectURIs.join("\n") ?? "",
           busy: false,
         })
+
         if (!props.start || !status.settings) return
+
         if (status.running) return open(status, false)
         await start()
       })
-      .catch(failure)
+      .catch((error) => failure(formatServerError(error, language.t)))
   })
+
   const save = async (launch = false) => {
     setState({ busy: true, error: undefined })
     // Editing is local until the user explicitly saves; a running listener needs a restart.
+
     if (state.status?.running) {
       setState("status", await sdk.api.mcp.relay.stop({ location }))
     }
+
     const { tunnelID, ...settings } = state.settings
-    const status = await sdk.api.mcp.relay.configure({
+
+    const update = {
       location,
       settings: {
         ...settings,
-        ...(state.mode === "tunnel" && tunnelID ? { tunnelID } : {}),
+        tunnelID: state.mode === "tunnel" ? tunnelID || undefined : undefined,
         redirectURIs: state.callbacks
           .split(/[\n,]/)
           .map((value) => value.trim())
           .filter(Boolean),
       },
-      ...(state.secrets.clientSecret ? { clientSecret: state.secrets.clientSecret } : {}),
-      ...(state.secrets.password ? { password: state.secrets.password } : {}),
-      ...(state.secrets.apiKey ? { apiKey: state.secrets.apiKey } : {}),
-    })
+      clientSecret: state.secrets.clientSecret || undefined,
+      password: state.secrets.password || undefined,
+      apiKey: state.secrets.apiKey || undefined,
+    } satisfies McpRelayConfigureInput
+
+    const status = await sdk.api.mcp.relay.configure(update)
+
     const secrets = await sdk.api.mcp.relay.secrets({ location })
     setState({ status, settings: status.settings ?? state.settings, secrets, busy: false })
+
     if (launch) await start(false)
   }
+
   const issuer = () => state.status?.settings?.issuer.replace(/\/$/, "") ?? ""
+
   const copy = async (
     kind: "url" | "authURL" | "tokenURL" | "issuer" | "resource" | "clientID" | "clientSecret" | "password",
   ) => {
@@ -110,10 +128,12 @@ export function DialogMcpRelay(props: { directory?: string; start?: boolean }) {
       clientID: state.status?.settings?.clientID ?? "",
       ...state.secrets,
     }[kind]
+
     if (platform.writeClipboardText) await platform.writeClipboardText(value)
     else await navigator.clipboard.writeText(value)
     setState("copied", true)
   }
+
   return (
     <Dialog
       containerClass="!w-[min(calc(100vw_-_32px),640px)] !h-[min(calc(100dvh_-_32px),760px)]"
@@ -248,7 +268,7 @@ export function DialogMcpRelay(props: { directory?: string; start?: boolean }) {
                       type="button"
                       disabled={!state.secrets[kind]}
                       aria-label={language.t(kind === "clientSecret" ? "relay.copySecret" : "relay.copyPassword")}
-                      onClick={() => void copy(kind).catch(failure)}
+                      onClick={() => void copy(kind).catch((error) => failure(formatServerError(error, language.t)))}
                     >
                       {language.t("relay.copy")}
                     </Button>
@@ -280,7 +300,10 @@ export function DialogMcpRelay(props: { directory?: string; start?: boolean }) {
                 }
               >
                 {(item) => (
-                  <Button disabled={state.busy} onClick={() => void copy(item.kind).catch(failure)}>
+                  <Button
+                    disabled={state.busy}
+                    onClick={() => void copy(item.kind).catch((error) => failure(formatServerError(error, language.t)))}
+                  >
                     {language.t(item.label)}
                   </Button>
                 )}
@@ -294,11 +317,17 @@ export function DialogMcpRelay(props: { directory?: string; start?: boolean }) {
       </DialogBody>
       <DialogFooter>
         <div class="flex flex-wrap gap-2 w-full">
-          <Button disabled={state.busy} onClick={() => void save(!!state.status?.running).catch(failure)}>
+          <Button
+            disabled={state.busy}
+            onClick={() => void save(!!state.status?.running).catch((error) => failure(formatServerError(error, language.t)))}
+          >
             {language.t(state.status?.running ? "relay.saveRestart" : "relay.save")}
           </Button>
           <Show when={!state.status?.running}>
-            <Button disabled={state.busy} onClick={() => void save(true).catch(failure)}>
+            <Button
+              disabled={state.busy}
+              onClick={() => void save(true).catch((error) => failure(formatServerError(error, language.t)))}
+            >
               {language.t("relay.saveStart")}
             </Button>
           </Show>
@@ -313,7 +342,7 @@ export function DialogMcpRelay(props: { directory?: string; start?: boolean }) {
                 void sdk.api.mcp.relay
                   .stop({ location })
                   .then((status) => setState({ status, busy: false }))
-                  .catch(failure)
+                  .catch((error) => failure(formatServerError(error, language.t)))
               }}
             >
               {language.t("relay.stop")}

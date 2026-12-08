@@ -61,13 +61,16 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
       tabs.beforeSessionClose(async (tab) => {
         const ctx = selectServerCtx(controllers(), tab.server)
         const session = ctx?.data.session.get(tab.sessionId)
+
         if (!ctx || session?.driver !== "external") return true
+
         return ctx.sdk.api.mcp.relay
           .status({ location: session.location })
           .then(async (status) => {
             if (status.running && status.sessionID === session.id) {
               await ctx.sdk.api.mcp.relay.stop({ location: session.location })
             }
+
             return true
           })
           .catch((error) => {
@@ -76,6 +79,7 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
               title: language.t("common.requestFailed"),
               description: formatServerError(error, language.t),
             })
+
             return false
           })
       }),

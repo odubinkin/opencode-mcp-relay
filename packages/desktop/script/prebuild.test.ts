@@ -20,6 +20,7 @@ test.each([
   },
 ])("builds the checkout CLI for $channel / $target", async (entry) => {
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), "opencode-desktop-prebuild-")))
+
   try {
     const desktop = path.join(directory, "packages/desktop")
     await mkdir(path.join(desktop, "resources"), { recursive: true })
@@ -39,6 +40,7 @@ test.each([
         process.platform === "win32" ? "junction" : "dir",
       ),
     ])
+
     const child = Bun.spawn([process.execPath, "script/build.ts"], {
       cwd: desktop,
       env: {
@@ -51,11 +53,13 @@ test.each([
       stdout: "pipe",
       stderr: "pipe",
     })
+
     const output = await new Response(child.stdout).text()
     const error = await new Response(child.stderr).text()
     expect(await child.exited, error).not.toBe(0)
     const request = output.split("\n").find((line) => line.startsWith("cli-build-request:"))
     expect(request, error).toBeDefined()
+
     if (!request) throw new Error(error)
     expect(JSON.parse(request.slice("cli-build-request:".length))).toEqual({
       args: [`--outdir=${path.join(desktop, ".cache/cli")}`],

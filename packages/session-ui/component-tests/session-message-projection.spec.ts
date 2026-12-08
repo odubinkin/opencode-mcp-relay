@@ -449,6 +449,7 @@ test("renders standalone MCP calls with native file, diff and shell components",
   await expect(timeline.getByText("README.md", { exact: true })).toBeVisible()
   const file = timeline.locator('[data-slot="accordion-trigger"]').filter({ hasText: "config.ts" })
   await expect(file).toBeVisible()
+
   if ((await file.getAttribute("aria-expanded")) === "false") await file.click()
   await expect(timeline.locator('[data-component="file"]')).toContainText("export const after = true")
   await expect(timeline.locator('[data-slot="bash-command"]')).toHaveText("echo native-output")
