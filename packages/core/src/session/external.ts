@@ -33,6 +33,7 @@ export const open = Effect.fn("SessionExternal.open")(function* (input: {
   const locations = yield* LocationServiceMap.Service
   const bus = yield* Bus.Service
   const database = yield* Database.Service
+  const inbox = yield* SessionInbox.Service
   const updates = yield* Semaphore.make(1)
   const options = {
     location: input.location,
@@ -87,7 +88,7 @@ export const open = Effect.fn("SessionExternal.open")(function* (input: {
       agents: yield* agents.list(),
       skills: Skill.available(
         yield* skills.list(),
-        Permission.merge(selection.agent.info.permissions, selection.session.permissions ?? []),
+        Permission.Policy.fromRules(selection.agent.info.permissions, selection.session.permissions ?? []),
       ).map((skill) => ({ id: skill.id, name: skill.name, description: skill.description })),
     }
   })
@@ -102,8 +103,13 @@ export const open = Effect.fn("SessionExternal.open")(function* (input: {
         const pending = yield* sessions.inbox(session.id)
         // Use the same promotion ordering as the native runner, but never compact through an LLM.
         for (const _ of pending) {
-          const next = yield* SessionInbox.nextPromotable(database.db, session.id, "input")
-          if (!next) break
+          const boundary = yield* SessionInbox.boundary(database.db, session.id, "input")
+          if (boundary._tag === "Empty" || boundary._tag === "Parked") break
+          if (boundary._tag === "Promote") {
+            yield* inbox.promote(session.id, "input")
+            continue
+          }
+          const next = boundary.item
           if (next.type === "compaction") {
             yield* bus.publish(SessionEvent.InboxCancelled, { sessionID: session.id, inboxID: next.id })
             continue
@@ -115,7 +121,6 @@ export const open = Effect.fn("SessionExternal.open")(function* (input: {
             ])
             continue
           }
-          yield* SessionInbox.promote(database.db, bus, session.id, "input")
         }
         return (yield* sessions.context(session.id)).filter(
           (message) =>

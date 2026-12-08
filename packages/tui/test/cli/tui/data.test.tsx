@@ -46,7 +46,7 @@ function emitEvent(events: ReturnType<typeof createEventStream>, event: OpenCode
   events.emit({ ...event, location: { directory } })
 }
 
-const config = createTuiResolvedConfig()
+const config = createTuiResolvedConfig({ session: { verbosity: "medium" } })
 
 function DataProvider(props: ParentProps) {
   return (
@@ -113,13 +113,14 @@ test("does not preload session summaries into the data context", async () => {
   }
 })
 
-test("syncs VCS info and applies branch updates", async () => {
+test("syncs VCS info and reloads it on branch updates", async () => {
   const events = createEventStream()
+  let branch = "main"
   const calls = createFetch((url) => {
     if (url.pathname !== "/api/vcs") return undefined
     return json({
       location: { directory, project: { id: "proj_test", directory: worktree, canonical: worktree } },
-      data: { branch: { current: "main", default: "main" } },
+      data: { branch: { current: branch, default: "main" } },
     })
   }, events)
   let data!: ReturnType<typeof useData>
@@ -143,6 +144,7 @@ test("syncs VCS info and applies branch updates", async () => {
 
   try {
     await wait(() => data.location.vcs.info()?.branch.current === "main")
+    branch = "feature"
     emitEvent(events, {
       id: "evt_vcs_branch",
       created: Date.now(),
@@ -801,7 +803,7 @@ test("reconnects the event stream and resyncs active data", async () => {
 
   const app = await testRender(() => (
     <TestTuiContexts>
-      <ClientProvider api={createApi(calls.fetch)}>
+      <ClientProvider api={createApi(calls.fetch)} reconnectDelay={10}>
         <ProjectProvider>
           <DataProvider>
             <Probe />
@@ -2409,7 +2411,7 @@ test("reconciles active session permissions when the event stream reconnects", a
 
   const app = await testRender(() => (
     <TestTuiContexts>
-      <ClientProvider api={createApi(fetch.fetch)}>
+      <ClientProvider api={createApi(fetch.fetch)} reconnectDelay={10}>
         <ProjectProvider>
           <DataProvider>
             <Probe />
@@ -2799,7 +2801,7 @@ test("reconciles active session forms when the event stream reconnects", async (
 
   const app = await testRender(() => (
     <TestTuiContexts>
-      <ClientProvider api={createApi(fetch.fetch)}>
+      <ClientProvider api={createApi(fetch.fetch)} reconnectDelay={10}>
         <ProjectProvider>
           <DataProvider>
             <Probe />

@@ -43,7 +43,7 @@ export const open = Effect.fn("McpRuntime.open")(function* (input: {
     location: Location.Ref.make({ directory: AbsolutePath.make(input.directory) }),
   })
   const sessions = yield* Session.Service
-  const app = yield* App.Metadata
+  const app = yield* App.Service
   return {
     version: app.version,
     sessionID: external.sessionID,

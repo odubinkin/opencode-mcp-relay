@@ -6,8 +6,6 @@ import {
   InvalidRequestError,
   UnsupportedOperationError,
   AIError,
-  NoRouteError,
-  ModelID,
   ProviderID,
   ProviderInternalError,
   QuotaExceededError,
@@ -16,15 +14,14 @@ import {
   UnknownProviderError,
   ToolFailure,
   HttpContext,
-} from "@opencode/ai"
-import { RequestExecutor } from "@opencode/ai/route"
+} from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { Permission } from "@opencode/core/permission"
 import { ID } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Provider } from "@opencode/core/provider"
 import { Tool } from "@opencode/schema/tool"
 import { toSessionError } from "@opencode/core/session/to-session-error"
-import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 
 const llm = (reason: AIError["reason"]) => new AIError({ reason })
 
@@ -66,22 +63,10 @@ describe("toSessionError", () => {
         ),
       ),
     ).toEqual({ type: "provider.unsupported-operation", message: "no compact endpoint" })
-    expect(
-      toSessionError(
-        llm(
-          new NoRouteError({
-            message: "failed",
-            route: "route",
-            provider: ProviderID.make("provider"),
-            model: ModelID.make("model"),
-          }),
-        ),
-      ).type,
-    ).toBe("provider.no-route")
     expect(toSessionError(llm(new UnknownProviderError({ message: "unknown" }))).type).toBe("provider.unknown")
   })
 
-  test("separates the free usage limit from paid rate limits, Go quota, and other providers' 429s", () => {
+  test("separates the free and Go usage limits from paid rate limits, credit limits, and other providers' 429s", () => {
     const fail = (url: string, body: unknown, headers?: Record<string, string>) =>
       RequestExecutor.httpFailure({
         message: "Rate limit exceeded. Please try again later.",
@@ -96,10 +81,11 @@ describe("toSessionError", () => {
       error: { type: "FreeUsageLimitError", message: "Rate limit exceeded. Please try again later." },
     }
     const free = fail("https://opencode.ai/inference/openai/v1/chat/completions", freeBody, { "retry-after": "3600" })
-    expect(SessionRunnerRetry.isRetryable(free)).toBe(false)
+    expect(free.isRetryable).toBe(false)
     expect(toSessionError(free)).toEqual({
       type: "provider.free-limit",
-      message: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.",
+      message:
+        "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.",
       status: 429,
       response: { body: JSON.stringify(freeBody) },
       retryAfterMs: 3_600_000,
@@ -110,24 +96,149 @@ describe("toSessionError", () => {
       { error: { type: "server_error", message: "Upstream request failed: Rate limit exceeded." } },
       { "retry-after": "45" },
     )
-    expect(SessionRunnerRetry.isRetryable(paid)).toBe(true)
+    expect(paid.isRetryable).toBe(true)
     expect(toSessionError(paid)).toMatchObject({ type: "provider.rate-limit", retryAfterMs: 45_000 })
 
-    const go = fail(
-      "https://opencode.ai/inference/go/openai/v1/chat/completions",
-      { type: "error", error: { type: "GoUsageLimitError", message: "Subscription quota exceeded." } },
-      { "retry-after": "120" },
-    )
-    expect(SessionRunnerRetry.isRetryable(go)).toBe(false)
-    expect(toSessionError(go)).toMatchObject({ type: "provider.quota", retryAfterMs: 120_000 })
+    const goBody = {
+      type: "error",
+      error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
+      metadata: { workspace: "wrk_go_limit", limitName: "5 hour" },
+    }
+    const go = fail("https://opencode.ai/inference/go/openai/v1/chat/completions", goBody, { "retry-after": "120" })
+    expect(go.isRetryable).toBe(false)
+    expect(toSessionError(go)).toEqual({
+      type: "provider.go-limit",
+      message:
+        "OpenCode Go 5 hour usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.",
+      status: 429,
+      response: { body: JSON.stringify(goBody) },
+      retryAfterMs: 120_000,
+    })
+
+    const credit = RequestExecutor.httpFailure({
+      message: "Credit limit exceeded.",
+      url: "https://opencode.ai/inference/openai/v1/chat/completions",
+      status: 402,
+      responseBody: JSON.stringify({
+        type: "error",
+        error: { type: "CreditLimitExceeded", message: "Credit limit exceeded." },
+      }),
+    })
+    expect(toSessionError(credit)).toMatchObject({ type: "provider.quota" })
 
     const other = fail(
       "https://api.openai.com/v1/chat/completions",
       { error: { type: "rate_limit_error", message: "Too many requests" } },
       { "retry-after": "10" },
     )
-    expect(SessionRunnerRetry.isRetryable(other)).toBe(true)
+    expect(other.isRetryable).toBe(true)
     expect(toSessionError(other)).toMatchObject({ type: "provider.rate-limit", retryAfterMs: 10_000 })
+  })
+
+  test("types OpenCode Go's refusals for its subscription's standing apart from bad credentials", () => {
+    const refuse = (body: unknown) =>
+      toSessionError(
+        RequestExecutor.httpFailure({
+          message: "An active OpenCode Go subscription is required to use OpenCode Go models.",
+          url: "https://opencode.ai/zen/go/v1/chat/completions",
+          status: 403,
+          responseBody: JSON.stringify(body),
+        }),
+      )
+    const metadata = {
+      workspace: "wrk_go",
+      reason: "ended",
+      action: { kind: "renew", url: "https://opencode.ai/console/wrk_go/go?comeback=1" },
+    }
+    const message = "An active OpenCode Go subscription is required to use OpenCode Go models."
+    const openai = { error: { type: "permission_error", message }, metadata }
+    expect(refuse(openai)).toEqual({
+      type: "provider.go-access",
+      message,
+      status: 403,
+      response: { body: JSON.stringify(openai) },
+    })
+    expect(refuse({ type: "error", error: { type: "permission_error", message }, metadata }).type).toBe(
+      "provider.go-access",
+    )
+    expect(refuse({ error: { code: 403, status: "UNKNOWN", message }, metadata }).type).toBe("provider.go-access")
+    // A Go Teams caller mismatch carries no standing, and any other 403 stays a credential problem.
+    expect(refuse({ error: { type: "permission_error", message } }).type).toBe("provider.auth")
+    expect(refuse({ error: { type: "permission_error", message }, metadata: { workspace: "wrk_go" } }).type).toBe(
+      "provider.auth",
+    )
+    // A generic third-party 403 with metadata.reason but no Console workspace ID stays an auth error.
+    expect(refuse({ error: { type: "permission_error", message }, metadata: { reason: "ended" } }).type).toBe(
+      "provider.auth",
+    )
+  })
+
+  test("tells a budget on the requested model from one pausing all model use", () => {
+    const refuse = (body: unknown) =>
+      RequestExecutor.httpFailure({
+        message: "A budget policy for this model has been reached.",
+        url: "https://opencode.ai/inference/openai/v1/chat/completions",
+        status: 429,
+        responseBody: JSON.stringify(body),
+      })
+    const modelBody = {
+      type: "error",
+      error: { type: "BudgetLimitError", message: "A budget policy for this model has been reached." },
+      metadata: { coverage: "models", resetsAt: "2026-11-01T00:00:00.000Z" },
+    }
+    const model = refuse(modelBody)
+    expect(model.isRetryable).toBe(false)
+    expect(toSessionError(model)).toEqual({
+      type: "provider.model-budget-limit",
+      message: "You've reached the spend limit for this model. Switch models to keep going.",
+      status: 429,
+      response: { body: JSON.stringify(modelBody) },
+    })
+
+    // Google clients get Google's envelope, with the same metadata in its ErrorInfo.
+    const all = refuse({
+      error: {
+        code: 429,
+        status: "RESOURCE_EXHAUSTED",
+        message: "Policy budget exceeded",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            reason: "BudgetLimitError",
+            domain: "opencode.ai",
+            metadata: { coverage: "all", resetsAt: "2026-11-01T00:00:00.000Z" },
+          },
+        ],
+      },
+    })
+    expect(all.isRetryable).toBe(false)
+    expect(toSessionError(all)).toMatchObject({
+      type: "provider.budget-limit",
+      message: "Workspace usage limit reached. Model use is paused until the limit resets.",
+    })
+  })
+
+  test("types the ChatGPT usage limit whichever way the failure arrives", () => {
+    const body = JSON.stringify({ error: { code: "subscription_sharing_usage_limit_exceeded", message: "Limit" } })
+    for (const reason of [
+      new RateLimitError({ message: "Too many requests", body }),
+      new UnknownProviderError({ message: "Request failed", body }),
+    ])
+      expect(toSessionError(llm(reason))).toEqual({
+        type: "provider.chatgpt-limit",
+        message: "ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.",
+        response: { body },
+      })
+  })
+
+  test("types the ChatGPT workspace usage limit", () => {
+    const body = JSON.stringify({
+      error: { code: "subscription_sharing_workplace_individual_usage_limit_exceeded", message: "Limit" },
+    })
+    expect(toSessionError(llm(new RateLimitError({ message: "Too many requests", body })))).toMatchObject({
+      type: "provider.chatgpt-workspace-limit",
+      message: expect.stringContaining("workspace admin"),
+    })
   })
 
   test("preserves the permission rejection type without exposing internal fields", () => {
@@ -199,6 +310,7 @@ describe("toSessionError", () => {
     const cases = [
       ["subscription_sharing_user_not_eligible", "token sharing isn't available for this account"],
       ["subscription_sharing_usage_limit_exceeded", "ChatGPT usage limit reached"],
+      ["subscription_sharing_workplace_individual_usage_limit_exceeded", "workspace admin"],
       ["subscription_sharing_usage_unavailable", "Try again later"],
       ["subscription_sharing_unsupported_capability", "Remove the unsupported feature"],
       ["subscription_sharing_route_not_supported", "Check the configured endpoint"],
@@ -270,18 +382,10 @@ describe("toSessionError", () => {
       llm(new InvalidProviderOutputError({ message: "output" })),
       llm(new InvalidRequestError({ message: "request" })),
       llm(new UnsupportedOperationError({ message: "unsupported", operation: "compact" })),
-      llm(
-        new NoRouteError({
-          message: "failed",
-          route: "route",
-          provider: ProviderID.make("provider"),
-          model: ModelID.make("model"),
-        }),
-      ),
     ]
 
-    expect(eligible.map(SessionRunnerRetry.isRetryable)).toEqual([true, true, true, true])
-    expect(ineligible.map(SessionRunnerRetry.isRetryable)).toEqual([false, false, false, false, false, false, false])
+    expect(eligible.map((error) => error.isRetryable)).toEqual([true, true, true, true])
+    expect(ineligible.map((error) => error.isRetryable)).toEqual([false, false, false, false, false, false])
   })
 
   test("retries accepted transport reads but not accepted writes or rejected requests", () => {
@@ -337,8 +441,8 @@ describe("toSessionError", () => {
       ),
     ]
 
-    expect(retryable.map(SessionRunnerRetry.isRetryable)).toEqual([true, true, true, true])
-    expect(ineligible.map(SessionRunnerRetry.isRetryable)).toEqual([false, false])
+    expect(retryable.map((error) => error.isRetryable)).toEqual([true, true, true, true])
+    expect(ineligible.map((error) => error.isRetryable)).toEqual([false, false])
   })
 
   test("honors provider retry header overrides", () => {
@@ -350,19 +454,29 @@ describe("toSessionError", () => {
       })
 
     expect(
-      SessionRunnerRetry.isRetryable(
-        llm(
-          new ProviderInternalError({
-            message: "do not retry",
-            http: http({ "x-should-retry": "false" }),
-          }),
-        ),
-      ),
+      llm(
+        new ProviderInternalError({
+          message: "do not retry",
+          http: http({ "x-should-retry": "false" }),
+        }),
+      ).isRetryable,
     ).toBeFalse()
     expect(
-      SessionRunnerRetry.isRetryable(
-        llm(new InvalidRequestError({ message: "retry", http: http({ "x-should-retry": "true" }) })),
-      ),
+      llm(new InvalidRequestError({ message: "retry", http: http({ "x-should-retry": "true" }) })).isRetryable,
+    ).toBeTrue()
+  })
+
+  test("retries a stream that drops after a successful response that said not to retry", () => {
+    expect(
+      llm(
+        new TransportError({
+          message: "Connection lost while reading the response: ECONNRESET",
+          transport: "http",
+          operation: "read",
+          code: "ECONNRESET",
+          http: new HttpContext({ url: "https://example.com", status: 200, headers: { "x-should-retry": "false" } }),
+        }),
+      ).isRetryable,
     ).toBeTrue()
   })
 })

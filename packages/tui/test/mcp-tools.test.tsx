@@ -17,9 +17,10 @@ test.each([100, 44])("renders standalone native tool cards from history and live
   await using setup = await createAppFixture({
     width,
     height: 45,
-    config: { animations: false, session: { sidebar: "hide", grouping: "none" } },
+    config: { animations: false, session: { sidebar: "hide", grouping: "none", verbosity: "high" } },
     args: { sessionID: session.id },
     fetch: (url) => {
+      if (url.pathname === "/api/mcp/relay") return json({ running: false })
       if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
       if (url.pathname === `/api/session/${session.id}/message`)
         return json({

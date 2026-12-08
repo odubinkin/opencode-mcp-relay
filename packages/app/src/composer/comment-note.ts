@@ -1,11 +1,12 @@
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
-import { uuid } from "@/runtime/persistence/uuid"
+import { getFilename } from "@opencode/util/path"
+import { uuid } from "@opencode/util/uuid"
 import { FileSelection } from "@/workspaces/files/types"
-import { durableNote, LegacyBrowserNote, NoteComment, type ContextItem } from "./schema"
+import { durableNote, LegacyBrowserNote, NoteComment, QuoteComment, type ContextItem } from "./schema"
 
-export const PromptFileComment = Persistence.struct({
+const PromptFileComment = Persistence.struct({
   type: Schema.optional(Schema.Literal("file")),
   path: Schema.String,
   selection: Persistence.optional(FileSelection),
@@ -14,15 +15,22 @@ export const PromptFileComment = Persistence.struct({
   origin: Persistence.optional(Schema.Literals(["review", "file"])),
 })
 
-export type PromptFileComment = typeof PromptFileComment.Type
+type PromptFileComment = typeof PromptFileComment.Type
 
-export type PromptComment = PromptFileComment | NoteComment
+export type PromptComment = PromptFileComment | NoteComment | QuoteComment
+
+const PromptAttachmentMention = Persistence.struct({
+  start: Schema.Finite,
+  end: Schema.Finite,
+  text: Schema.String,
+})
 
 /** An attachment the model receives as a path on the server rather than inline bytes. */
 export const PromptAttachmentReference = Persistence.struct({
   name: Schema.String,
   mime: Schema.String,
   path: Schema.String,
+  mentions: Persistence.optional(Persistence.array(PromptAttachmentMention)),
 })
 
 export type PromptAttachmentReference = typeof PromptAttachmentReference.Type
@@ -37,7 +45,9 @@ const decodePromptPresentation = Schema.decodeUnknownOption(
   }),
 )
 
-const decodePromptComment = Schema.decodeUnknownOption(Schema.Union([NoteComment, LegacyBrowserNote, PromptFileComment]))
+const decodePromptComment = Schema.decodeUnknownOption(
+  Schema.Union([NoteComment, QuoteComment, LegacyBrowserNote, PromptFileComment]),
+)
 
 export function readPromptPresentation(metadata: SessionMessageUser["metadata"]) {
   return Option.getOrUndefined(
@@ -50,18 +60,37 @@ export function readPromptPresentation(metadata: SessionMessageUser["metadata"])
 }
 
 export function formatAttachmentReference(input: PromptAttachmentReference) {
+  const label = input.mentions?.[0]?.text
+  const name = label?.startsWith("@") ? label.slice(1) : label
+
+  if (name && name !== input.path && name !== getFilename(input.path))
+    return `Attached file (${label}): \`${input.path}\``
+
   return `Attached file: \`${input.path}\``
 }
 
 /** A note reads with its live subject while it stays in the app process that attached it. */
 export function formatNoteComment(input: NoteComment) {
+  if (!input.comment.trim()) return `The user referenced ${input.live?.subject ?? input.subject}.`
+
   return `The user made the following comment regarding ${input.live?.subject ?? input.subject}: ${input.comment}`
+}
+
+/** Each quoted line is prefixed, so quoted text cannot end the quote early and read as the user's own words. */
+export function formatQuoteComment(input: QuoteComment) {
+  return [
+    ...(input.source ? [`From ${input.source.subject}:`] : []),
+    ...input.text.split("\n").map((line) => (line ? `> ${line}` : ">")),
+    ...(input.comment ? ["", input.comment] : []),
+  ].join("\n")
 }
 
 /** Restores a sent comment to the composer, for example after a revert or fork. */
 export function commentContextItem(comment: PromptComment): ContextItem {
   // The message may predate this app process, so a note's live references can no longer be trusted.
   if (comment.type === "note") return { ...durableNote(comment), commentID: uuid() }
+
+  if (comment.type === "quote") return { ...comment, commentID: uuid() }
 
   return {
     type: "file",

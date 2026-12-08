@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { seed, sessionHref, type SeedInput } from "../utils/app"
+import { browseFiles, openFileLauncher } from "../utils/side-panel"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode } from "../utils/workspace"
 
@@ -8,21 +9,19 @@ const rows = 2
 
 async function openStress(page: Page, extra: SeedInput = {}) {
   await seed(page, {
-    projects: { local: [{ worktree: fixture.directory, expanded: true }] },
+    usedProjects: { local: [fixture.project.id] },
     tabs: [fixture.sourceID, fixture.targetID],
     ...extra,
   })
 }
 
-for (const position of ["top", "bottom"] as const) {
-  test(`mobile session tabs switch views and keep the terminal cached with ${position} navigation`, async ({
-    page,
-  }) => {
+test("mobile session tabs switch views and work with top navigation", async ({
+  page,
+}) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await mockStressTimeline(page, { fileList: () => [], pty: {} })
+    await mockStressTimeline(page, { fileList: () => [] })
     await openStress(page, {
-      lastProject: { local: fixture.directory },
-      settings: { general: { mobileTitlebarPosition: position } },
+      settings: { general: { mobileTitlebarPosition: "top" } },
     })
     await page.goto(sessionHref(fixture.targetID))
 
@@ -45,11 +44,9 @@ for (const position of ["top", "bottom"] as const) {
     await expect(tabs).toHaveCSS("padding-left", "0px")
     await expect(tabs).toHaveCSS("padding-right", "0px")
 
-    if (position === "top") {
-      const titlebar = page.locator('[data-slot="titlebar-v2"]')
-      await expect(titlebar).toHaveCSS("padding-top", "8px")
-      await expect(titlebar).toHaveCSS("height", "36px")
-    }
+    const titlebar = page.locator('[data-slot="titlebar-v2"]')
+    await expect(titlebar).toHaveCSS("padding-top", "8px")
+    await expect(titlebar).toHaveCSS("height", "36px")
 
     await expect
       .poll(async () => {
@@ -62,13 +59,9 @@ for (const position of ["top", "bottom"] as const) {
       .poll(async () => {
         const bar = await tabs.boundingBox()
         const input = await composer.boundingBox()
-        const dock = await page.locator('[data-component="session-composer-dock"]').boundingBox()
         const panel = await page.locator('[data-slot="session-chat-panel"]').boundingBox()
 
-        if (!bar || !input || !dock || !panel) return false
-
-        if (position === "bottom")
-          return bar.y >= dock.y + dock.height && Math.abs(bar.y + bar.height - panel.y - panel.height) <= 1
+        if (!bar || !input || !panel) return false
 
         return Math.abs(bar.y - panel.y) <= 1 && bar.y + bar.height <= input.y
       })
@@ -124,34 +117,29 @@ for (const position of ["top", "bottom"] as const) {
     await expect(details.locator('[data-slot="mobile-panel-header"]')).toHaveCount(0)
     await expect(details.getByRole("button", { name: "Close", exact: true })).toHaveCount(0)
     await expect(details.getByRole("heading", { name: "Session details", exact: true })).toHaveCSS("width", "1px")
-    await expect(details.getByText(fixture.project.name, { exact: true })).toBeVisible()
-    await expect(details.getByRole("button", { name: "No changes", exact: true })).toBeVisible()
+    await expect(details.getByRole("button", { name: "Local repository", exact: true })).toHaveCount(0)
+    await expect(details.getByRole("button", { name: "No changes", exact: true })).toHaveCount(0)
     await expect(details.getByRole("button", { name: "MCP", exact: true })).toBeVisible()
     await page.locator('[data-slot="mobile-drawer-overlay"]').click({ position: { x: 10, y: 10 } })
     await expect(details).toBeHidden()
     await expect(more).toBeFocused()
     await more.click()
     await views.getByRole("button", { name: "Session details", exact: true }).click()
-    await expect(details.getByRole("button", { name: "No changes", exact: true })).toBeVisible()
+    await expect(details.getByRole("heading", { name: "Extensions", exact: true })).toBeVisible()
     await expect(details).not.toHaveAttribute("data-transitioning")
     await page.keyboard.press("Escape")
     await expect(details).toBeHidden()
     await expect(more).toBeFocused()
-    await more.click()
-    await views.getByRole("button", { name: "Session details", exact: true }).click()
-    await details.getByRole("button", { name: "No changes", exact: true }).click()
-    await expect(details).toBeHidden()
+    await tabs.getByRole("tab", { name: "Session", exact: true }).click()
+    await page.locator('[data-slot="session-location-bar"] [data-slot="session-location-trigger"]').click()
+    const projectMenu = page.locator('[data-slot="session-location-card"]')
+    await projectMenu.getByRole("menuitem", { name: "No changes", exact: true }).click()
+    await expect(projectMenu).toBeHidden()
     await expect(picker).toHaveText("Changes")
     await expect(page.getByText("No uncommitted changes yet", { exact: true })).toBeVisible()
     await expect(page.locator('[data-slot="session-review-header"]')).toHaveCSS("height", "40px")
     await expect(page.locator('[data-slot="session-review-header"]')).toHaveCSS("padding-left", "8px")
     await expect(composer).toBeHidden()
-    await more.click()
-    await views.getByRole("button", { name: "Session details", exact: true }).click()
-    await details.getByRole("button", { name: "No changes", exact: true }).click()
-    await expect(details).toBeHidden()
-    await expect(picker).toHaveText("Changes")
-    await expect(page.getByText("No uncommitted changes yet", { exact: true })).toBeVisible()
 
     await more.click()
     await views.getByRole("button", { name: "Files", exact: true }).click()
@@ -162,35 +150,10 @@ for (const position of ["top", "bottom"] as const) {
 
     await more.click()
     await expect(views.getByRole("button", { name: "Files", exact: true })).toHaveAttribute("aria-pressed", "true")
-    await views.getByRole("button", { name: "Terminal", exact: true }).click()
+    await page.keyboard.press("Escape")
     await expect(views).toBeHidden()
-    const panel = page.locator("#terminal-panel")
-    await expect(panel).toHaveAttribute("data-opened", "true")
-    await expect(panel.getByRole("tab", { name: /Terminal 1/ })).toBeVisible()
-    await expect(panel.locator('[data-component="terminal"]')).toBeVisible()
-    await expect(panel.locator("textarea")).toBeEditable()
-    await expect(panel).toHaveCount(1)
-    await panel.evaluate((element) => element.setAttribute("data-cache-probe", "original"))
-    await expect(composer).toBeHidden()
-
     await tabs.getByRole("tab", { name: "Session", exact: true }).click()
     await expect(message).toBeVisible()
-    await expect(panel).toBeHidden()
-    await expect(panel).toHaveAttribute("inert", "")
-    await expect(panel).toHaveAttribute("data-cache-probe", "original")
-
-    await page.keyboard.press("Control+Backquote")
-    await expect(picker).toHaveText("More...")
-    await expect(panel).toBeVisible()
-    await expect(panel).toHaveAttribute("data-cache-probe", "original")
-    await page.keyboard.press("Control+Backquote")
-    await expect(picker).toHaveText("Session")
-
-    await page.keyboard.press("Control+Backquote")
-    await expect(picker).toHaveText("More...")
-    await panel.getByRole("button", { name: "Close terminal", exact: true }).click()
-    await expect(picker).toHaveText("Session")
-    await expect(panel).toBeHidden()
 
     // The view resets to Session whenever the routed session changes, including through Home.
     const trigger = page.locator('[data-slot="mobile-tabs-trigger"]')
@@ -232,36 +195,64 @@ for (const position of ["top", "bottom"] as const) {
     await page.setViewportSize({ width: 1280, height: 900 })
     await expect(picker).toBeHidden()
     await expect(page.locator("[data-session-title]")).toBeVisible()
-  })
-}
+})
 
-test("the summary's changes row switches the view and keeps the side tabs", async ({ page }) => {
+test("mobile session tabs sit below the composer with bottom navigation", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockStressTimeline(page, { fileList: () => [] })
+  await openStress(page, { settings: { general: { mobileTitlebarPosition: "bottom" } } })
+  await page.goto(sessionHref(fixture.targetID))
+
+  const tabs = page.getByRole("tablist", { name: "Session view", exact: true })
+  const navigation = page.locator('[data-slot="session-mobile-view-navigation"]')
+
+  const message = page.locator(
+    `[data-timeline-row="UserMessage"][data-message-id="${fixture.expected.targetMessageIDs.at(-1)}"]`,
+  )
+
+  await expect(tabs.getByRole("tab")).toHaveText(["Session", "Changes", "More..."])
+  await expect(navigation).toHaveCount(1)
+  await expect(message).toBeVisible()
+  await expect(page.locator("[data-session-title]")).toHaveCount(0)
+  await expect
+    .poll(async () => {
+      const bar = await tabs.boundingBox()
+      const dock = await page.locator('[data-component="session-composer-dock"]').boundingBox()
+      const panel = await page.locator('[data-slot="session-chat-panel"]').boundingBox()
+
+      if (!bar || !dock || !panel) return false
+
+      return bar.y >= dock.y + dock.height && Math.abs(bar.y + bar.height - panel.y - panel.height) <= 1
+    })
+    .toBe(true)
+})
+
+test("the project menu's changes row switches the view and keeps the side tabs", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await mockStressTimeline(page, {
     fileList: (path) => (path ? [] : [fileNode(fixture.directory, "README.md")]),
     fileContent: (path) => ({ type: "text", content: `contents:${path}` }),
   })
-  await openStress(page, { lastProject: { local: fixture.directory } })
+  await openStress(page)
   await page.goto(sessionHref(fixture.targetID))
 
   // One click previews the file in place of the Open file tab.
   const panel = page.locator("#review-panel")
   const readme = panel.getByRole("tab", { name: "README.md", exact: true })
   await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-  await panel.getByRole("button", { name: "Open file", exact: true }).click()
-  await panel.getByRole("button", { name: "README.md", exact: true }).click()
+  await openFileLauncher(panel)
+  await panel.getByRole("treeitem", { name: "README.md", exact: true }).click()
   await expect(readme).toHaveAttribute("aria-selected", "true")
   await expect(panel.getByRole("tab", { name: "Open file", exact: true })).toHaveCount(0)
 
   await page.setViewportSize({ width: 390, height: 844 })
   const tabs = page.getByRole("tablist", { name: "Session view", exact: true })
-  const details = page.getByRole("dialog", { name: "Session details", exact: true })
   const more = tabs.getByRole("tab", { name: "More...", exact: true })
   const views = page.getByRole("dialog", { name: "More options", exact: true })
-  await more.click()
-  await views.getByRole("button", { name: "Session details", exact: true }).click()
-  await details.getByRole("button", { name: "No changes", exact: true }).click()
-  await expect(details).toBeHidden()
+  await page.locator('[data-slot="session-location-bar"] [data-slot="session-location-trigger"]').click()
+  const projectMenu = page.locator('[data-slot="session-location-card"]')
+  await projectMenu.getByRole("menuitem", { name: "No changes", exact: true }).click()
+  await expect(projectMenu).toBeHidden()
   await expect(tabs.getByRole("tab", { selected: true })).toHaveText("Changes")
   await more.click()
   await views.getByRole("button", { name: "Files", exact: true }).click()
@@ -274,33 +265,34 @@ test("the summary's changes row switches the view and keeps the side tabs", asyn
 
   // After a reload forgets the preview, a stored Open file tab is still the slot a narrow-screen file open replaces.
   const launcher = panel.getByRole("tab", { name: "Open file", exact: true })
-  await panel.getByRole("button", { name: "Open file", exact: true }).click()
+  await browseFiles(page)
   await expect(launcher).toHaveAttribute("aria-selected", "true")
+  // The launcher opens beside the preview; closing the file leaves only the launcher stored.
+  await readme.click({ button: "middle" })
   await expect(readme).toHaveCount(0)
+  await expect(launcher).toHaveAttribute("aria-selected", "true")
   await page.reload()
   await expect(launcher).toHaveAttribute("aria-selected", "true")
   await page.setViewportSize({ width: 390, height: 844 })
   await more.click()
   await views.getByRole("button", { name: "Files", exact: true }).click()
   const files = page.locator('[data-slot="session-mobile-files"]')
-  await files.getByRole("button", { name: "README.md", exact: true }).click()
+  await files.getByRole("treeitem", { name: "README.md", exact: true }).click()
   await expect(files.getByText("contents:README.md", { exact: true })).toBeVisible()
   await page.setViewportSize({ width: 1280, height: 900 })
   await expect(readme).toHaveAttribute("aria-selected", "true")
   await expect(launcher).toHaveCount(0)
 })
 
-test("a narrow-screen palette pick keeps the view and dock, and the side region shows the file when wide", async ({
-  page,
-}) => {
+test("a narrow-screen palette pick keeps the view, and the side region shows the file when wide", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mockStressTimeline(page, {
     fileList: (path) => (path ? [] : [fileNode(fixture.directory, "README.md")]),
     fileContent: (path) => ({ type: "text", content: `contents:${path}` }),
     findFiles: ({ query }) => ("README.md".includes(query) ? [fileNode(fixture.directory, "README.md")] : []),
-    pty: {},
+    persistentPty: {},
   })
-  await openStress(page, { lastProject: { local: fixture.directory } })
+  await openStress(page)
   await page.goto(sessionHref(fixture.targetID))
 
   const tabs = page.getByRole("tablist", { name: "Session view", exact: true })
@@ -312,14 +304,13 @@ test("a narrow-screen palette pick keeps the view and dock, and the side region 
   await expect(terminal.locator("textarea")).toBeEditable()
   await page.keyboard.press("ControlOrMeta+p")
   const dialog = page.getByRole("dialog")
-  await dialog.getByRole("textbox").fill("README")
+  await dialog.getByRole("combobox").fill("README")
   await dialog.getByRole("option", { name: "/ README.md", exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(tabs.getByRole("tab", { selected: true })).toHaveText("More...")
-  await expect(terminal).toHaveAttribute("data-opened", "true")
+  await expect(terminal).toBeVisible()
 
   await page.setViewportSize({ width: 1280, height: 900 })
-  await expect(terminal).toHaveAttribute("data-opened", "true")
   const panel = page.locator("#review-panel")
   await expect(panel.getByRole("tab", { name: "README.md", exact: true })).toHaveAttribute("aria-selected", "true")
   await expect(panel.getByText("contents:README.md", { exact: true })).toBeVisible()
@@ -359,6 +350,7 @@ test.describe("touch", () => {
     await expect(page).toHaveURL(new RegExp(`/session/${fixture.sourceID}$`))
     await expect(drawer).toBeHidden()
     await expect(trigger).toContainText(fixture.expected.sourceTitle)
+    await expect(trigger).toBeFocused()
     await trigger.click()
     await drawer.getByRole("button", { name: "Home", exact: true }).click()
     await expect(page).toHaveURL("/")

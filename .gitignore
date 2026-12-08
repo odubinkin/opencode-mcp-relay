@@ -1,7 +1,6 @@
 .DS_Store
 node_modules
 .worktrees
-.sst
 .env
 .env.local
 oauth-tokens.json
@@ -33,10 +32,12 @@ target
 
 # Local dev files
 opencode-dev
-UPCOMING_CHANGELOG.md
 RELEASE_REVIEW.md
 logs/
 *.bun-build
 tsconfig.tsbuildinfo
 /artifacts/
 packages/cli/dist-mcp-tui/
+
+# Legal drafts pending review are kept outside the repository; never copy them in.
+legal-drafts-private/

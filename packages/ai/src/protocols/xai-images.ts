@@ -1,11 +1,12 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { ImageModel, ImageResponse, type ImageRequestFor } from "../image.js"
+import { Api } from "../api.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
+import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
 
 const route = MediaProtocol.identity({ id: "xai-images", name: "xAI Images", provider: "xai" })
@@ -17,14 +18,14 @@ export const EDIT_PATH = "/images/edits"
 // 1. Public model input
 // ---------------------------------------------------------------------------
 
-/** Provider-native options. Common fields (`n`, `aspectRatio`, `images`) live on the request. */
+/** Provider-native options. Common fields (`n`, `aspect`, `resolution`, `images`) live on the request. */
 export type XAIImageOptions = {
-  readonly resolution?: OpenString<"1k" | "2k">
+  /** Defaults to `b64_json`; `url` returns a short-lived hosted URL instead. */
   readonly responseFormat?: OpenString<"url" | "b64_json">
   readonly response_format?: OpenString<"url" | "b64_json">
 } & Record<string, unknown>
 
-export type Request = ImageRequestFor<XAIImageOptions>
+export type Request = ImageRequest<ImageModel<XAIImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema
@@ -47,9 +48,14 @@ const XAIImageResponse = Schema.Struct({
 // ---------------------------------------------------------------------------
 
 const nativeOptions = (options: XAIImageOptions | undefined) => {
-  if (!options) return undefined
-  const { responseFormat, ...native } = options
-  return { response_format: responseFormat, ...native }
+  const { responseFormat, ...native } = options ?? {}
+  return { response_format: responseFormat ?? "b64_json", ...native }
+}
+
+/** xAI renders `1k` or `2k`; other tiers use the nearest one. */
+export const resolution = (request: { readonly resolution?: string }) => {
+  if (request.resolution === undefined) return undefined
+  return (ImageSizing.tier(request.resolution) ?? 1) < 1.5 ? "1k" : "2k"
 }
 
 const isEdit = (request: Request) => (request.images?.length ?? 0) > 0
@@ -72,9 +78,10 @@ const fromRequest = Effect.fn("XAIImages.fromRequest")(function* (request: Reque
         image: references.length === 1 ? references[0] : undefined,
         images: references.length > 1 ? references : undefined,
         n: request.n,
-        aspect_ratio: request.aspectRatio,
+        aspect_ratio: request.aspect,
+        resolution: resolution(request),
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -93,18 +100,19 @@ const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
   const decoded = output.value
   const images = yield* Effect.forEach(decoded.data, (item, index) =>
     MediaInput.imageOutput(output.invalid, `${route.name} result ${index}`, item, item.mime_type ?? undefined, {
-      providerMetadata:
+      native:
         item.revised_prompt === undefined || item.revised_prompt === null
           ? undefined
           : { xai: { revisedPrompt: item.revised_prompt } },
     }),
   )
   if (images.length === 0) return yield* output.invalid(`${route.name} returned no images`)
-  // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens, seconds, or credits; the raw record stays in
-  // provider metadata.
+  // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds; the raw record stays in provider
+  // metadata.
   return new ImageResponse({
     images,
-    providerMetadata: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
+    usage: ProviderShared.xaiUsage(decoded.usage),
+    native: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
   })
 })
 
@@ -113,18 +121,20 @@ const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
-  unsupported: ["mask", "size", "seed", "format"],
   body: { from: fromRequest },
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<XAIImageOptions>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: ({ request }) => (isEdit(request) ? EDIT_PATH : PATH) },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "xai-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => (isEdit(request) ? EDIT_PATH : PATH),
+})
 
 export const XAIImages = {
   protocol,
-  model,
+  resolution,
+  api,
 } as const
